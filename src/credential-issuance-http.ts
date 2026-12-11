@@ -9,7 +9,7 @@ import {
 } from 'antifraud-data-utils-ts'
 
 import {preAuthorizedCodeGrantType, type createPreAuthorizedWalletOffers} from './preauthorized-wallet-offers.js'
-import {AuthoritativeIssuanceManager, CredentialIssuanceDeniedError, OpenId4VciProofError, type IssuanceCommand, type OpenId4VciOfferBinding} from './authoritative-issuance-manager.js'
+import {AuthoritativeIssuanceManager, CredentialIssuanceDeniedError, OpenId4VciProofError, walletSigningAlgorithms, type IssuanceCommand, type OpenId4VciOfferBinding} from './authoritative-issuance-manager.js'
 import {OrganizationAdmissionError, type OrganizationAdmissionBinding, type OrganizationAdmissionCommand, type OrganizationAdmissionVerifier} from './organization-admission-verifier.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {ICA_NETWORK_KINDS, type IcaNetworkKind} from './portable/network-kind.js'
@@ -271,7 +271,7 @@ async function handleRequest(
         credential_configurations_supported: Object.fromEntries(Object.entries(wallet.credentialConfigurations).map(([id, configuration]) => [id, {
           ...configuration,
           cryptographic_binding_methods_supported: ['jwk'],
-          proof_types_supported: {jwt: {proof_signing_alg_values_supported: ['ES256']}},
+          proof_types_supported: {jwt: {proof_signing_alg_values_supported: walletSigningAlgorithms}},
         }])),
       })
       return
