@@ -122,6 +122,20 @@ used by a gateway. No legacy verification endpoint is added by this runtime.
 
 ## Remaining service modules
 
+### Verified organization domains
+
+An optional Test Network service accepts `POST /organization-domains/resolve`
+from a separately authenticated index client. It checks domain control and
+the live legal registry for the exact jurisdiction and sector, then returns
+the organization DID and verification expiry. The request accepts only
+`domain`, `jurisdiction` and `sector`. The resolved organization needs no
+hosted admission application. This response is organization evidence.
+
+The operator supplies a dedicated `ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN`
+and an authoritative provider that supports the
+`verified-organization-by-domain` operation. The existing admission
+gateway token cannot call this route.
+
 ### Organization admission and registry fallback
 
 The admission verifier selects a profile by network, jurisdiction and sector.

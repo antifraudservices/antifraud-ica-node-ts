@@ -145,6 +145,7 @@ test('documents every public HTTP route in OpenAPI', () => {
     '/health',
     '/healthz',
     '/nonce',
+    '/organization-domains/resolve',
     '/organization-verifications',
     '/token',
   ])
