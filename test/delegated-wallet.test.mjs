@@ -1,7 +1,8 @@
 // Flow contract: reuse shared test fixtures and canonical types; do not introduce duplicated literals.
 // Journey: 1. Reject an untrusted offer caller. 2. Resolve one authorized reference through the gateway.
-// 3. Exchange the offer. 4. Reject a proof for another issuer. 5. Validate the wallet signature and request
-// a tenant signature over authoritative claims. 6. Reject replay. Only opaque references enter offer storage.
+// 3. Exchange the offer. 4. Reject a proof for another issuer or with a mismatched curve.
+// 5. Validate ES256 and ES384 holder proofs and request an authoritative tenant signature.
+// 6. Reject replay. Only opaque references enter offer storage.
 import assert from 'node:assert/strict'
 import {generateKeyPairSync, randomBytes, sign, verify} from 'node:crypto'
 import {once} from 'node:events'
@@ -20,10 +21,14 @@ async function listen(server, t) {
 function compact(header, payload, privateKey) {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
   const message = `${encode(header)}.${encode(payload)}`
-  return `${message}.${sign('sha256', Buffer.from(message), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('base64url')}`
+  const digest = privateKey.asymmetricKeyDetails.namedCurve === 'secp384r1' ? 'sha384' : 'sha256'
+  return `${message}.${sign(digest, Buffer.from(message), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('base64url')}`
 }
 
-test('only a redeemed offer and valid wallet proof can reach the configured tenant signer', async t => {
+for (const {algorithm, curve, digest} of [
+  {algorithm: 'ES256', curve: 'P-256', digest: 'sha256'},
+  {algorithm: 'ES384', curve: 'P-384', digest: 'sha384'},
+]) test(`only a redeemed offer and valid ${algorithm} wallet proof can reach the configured tenant signer`, async t => {
   const credentialIssuer = 'https://issuer.example/tenant'
   const configurationId = 'employee'
   const vct = 'https://issuer.example/types/employee'
@@ -32,8 +37,8 @@ test('only a redeemed offer and valid wallet proof can reach the configured tena
   const command = {...requestFixture, actorReference: 'urn:actor:synthetic'}
   const inboundBearer = randomBytes(32).toString('base64url')
   const outboundBearer = randomBytes(32).toString('base64url')
-  const tenantKeys = generateKeyPairSync('ec', {namedCurve: 'P-256'})
-  const walletKeys = generateKeyPairSync('ec', {namedCurve: 'P-256'})
+  const tenantKeys = generateKeyPairSync('ec', {namedCurve: curve})
+  const walletKeys = generateKeyPairSync('ec', {namedCurve: curve})
   const holderKey = walletKeys.publicKey.export({format: 'jwk'})
   const calls = []
   const authorizations = new Set([requestFixture.verificationTransactionId])
@@ -51,7 +56,7 @@ test('only a redeemed offer and valid wallet proof can reach the configured tena
     }
     response.end(JSON.stringify({
       issuanceId: 'issuance-synthetic',
-      credential: `${compact({typ: 'dc+sd-jwt', alg: 'ES256'}, {
+      credential: `${compact({typ: 'dc+sd-jwt', alg: algorithm}, {
         iss: credentialIssuer, vct, cnf: {jwk: holderKey},
       }, tenantKeys.privateKey)}~`,
     }))
@@ -114,18 +119,21 @@ test('only a redeemed offer and valid wallet proof can reach the configured tena
   assert.equal(exchange.status, 200)
   const {access_token: accessToken} = await exchange.json()
   const {c_nonce: nonce} = await fetch(base + '/nonce', {method: 'POST'}).then(response => response.json())
-  const makeRequest = audience => ({credential_configuration_id: configurationId, proofs: {jwt: [compact(
-    {typ: 'openid4vci-proof+jwt', alg: 'ES256', jwk: holderKey},
+  const makeRequest = (audience, proofAlgorithm = algorithm) => ({credential_configuration_id: configurationId, proofs: {jwt: [compact(
+    {typ: 'openid4vci-proof+jwt', alg: proofAlgorithm, jwk: holderKey},
     {aud: audience, nonce, iat: Math.floor(Date.now() / 1000)}, walletKeys.privateKey,
   )]}})
   assert.equal((await postJson('/credential', accessToken, makeRequest(signingUrl))).status, 400)
+  const wrongAlgorithm = algorithm === 'ES384' ? 'ES256' : 'ES384'
+  assert.equal((await postJson('/credential', accessToken, makeRequest(credentialIssuer, wrongAlgorithm))).status, 400)
   assert.deepEqual(calls, [{path: '/authorize', bearer: `Bearer ${outboundBearer}`,
     body: {authorization_reference: requestFixture.verificationTransactionId}}])
   const issued = await postJson('/credential', accessToken, makeRequest(credentialIssuer))
   assert.equal(issued.status, 200)
   const {credentials: [{credential}]} = await issued.json()
   const [header, payload, signature] = credential.slice(0, -1).split('.')
-  assert.ok(verify('sha256', Buffer.from(`${header}.${payload}`),
+  assert.equal(JSON.parse(Buffer.from(header, 'base64url')).alg, algorithm)
+  assert.ok(verify(digest, Buffer.from(`${header}.${payload}`),
     {key: tenantKeys.publicKey, dsaEncoding: 'ieee-p1363'}, Buffer.from(signature, 'base64url')))
   assert.deepEqual(JSON.parse(Buffer.from(payload, 'base64url')).cnf.jwk, holderKey)
   assert.equal((await postJson('/credential', accessToken, makeRequest(credentialIssuer))).status, 401)
@@ -133,6 +141,9 @@ test('only a redeemed offer and valid wallet proof can reach the configured tena
   assert.equal(calls.length, 2)
   const duplicate = await postJson('/credential-offers', inboundBearer, {authorization_reference: requestFixture.verificationTransactionId})
   assert.equal(duplicate.status, 403)
+  const metadata = await fetch(`${ica}/.well-known/openid-credential-issuer/tenant`).then(response => response.json())
+  assert.deepEqual(metadata.credential_configurations_supported[configurationId].proof_types_supported.jwt.proof_signing_alg_values_supported,
+    ['ES256', 'ES384'])
 })
 
 test('wallet issuance stays disabled with an empty environment and rejects partial configuration', () => {

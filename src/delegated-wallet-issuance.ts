@@ -1,7 +1,7 @@
 import {createHash, timingSafeEqual, type JsonWebKey} from 'node:crypto'
 import {defineCredentialIssuanceRequest} from 'antifraud-data-utils-ts'
 import {
-  consumeWalletHolderProof, CredentialIssuanceDeniedError,
+  consumeWalletHolderProof, CredentialIssuanceDeniedError, walletSigningAlgorithms,
   type IssuanceCommand, type SignedCredentialResult,
 } from './authoritative-issuance-manager.js'
 import type {WalletIssuanceOptions} from './credential-issuance-http.js'
@@ -57,7 +57,7 @@ function readSignedCredential(
   const header = asObject(JSON.parse(Buffer.from(headerPart!, 'base64url').toString('utf8')))
   const claims = asObject(JSON.parse(Buffer.from(claimsPart!, 'base64url').toString('utf8')))
   const key = asObject(asObject(claims?.cnf)?.jwk)
-  if (header?.typ !== 'dc+sd-jwt' || header.alg !== 'ES256' || claims?.iss !== issuer || claims.vct !== vct
+  if (header?.typ !== 'dc+sd-jwt' || !walletSigningAlgorithms.some(algorithm => algorithm === header.alg) || claims?.iss !== issuer || claims.vct !== vct
     || !key || key.d !== undefined || key.kty !== holder.kty || key.crv !== holder.crv || key.x !== holder.x || key.y !== holder.y) {
     throw new Error('The returned credential does not match the negotiated issuer, format or holder key')
   }

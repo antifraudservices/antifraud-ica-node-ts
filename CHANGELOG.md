@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Advertise and verify ES384/P-384 holder proofs alongside ES256 and accept ES384 credentials from a trusted delegated tenant signer.
+
 - Keep the admission runtime scoped to organization credentials. Professional
   credential offers, wallet metadata and holder-bound issuance are served by
   the employing organization.

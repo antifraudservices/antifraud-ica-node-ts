@@ -5,6 +5,8 @@ import {
   type CredentialIssuanceRequest,
 } from 'antifraud-data-utils-ts'
 
+export const walletSigningAlgorithms = Object.freeze(['ES256', 'ES384'] as const)
+
 export interface IssuanceCommand extends CredentialIssuanceRequest {
   actorReference: string
 }
@@ -171,19 +173,23 @@ function verifyWalletProof(proof: string, issuer: string, now: number): {holderK
   }
   const [headerPart = '', payloadPart = '', signaturePart = ''] = proof.split('.')
   const header = decodeProofPart(headerPart)
-  if (header.typ !== 'openid4vci-proof+jwt' || header.alg !== 'ES256'
+  if (header.typ !== 'openid4vci-proof+jwt' || !walletSigningAlgorithms.some(algorithm => algorithm === header.alg)
     || 'crit' in header || 'kid' in header || 'x5c' in header || 'jku' in header || 'x5u' in header) {
     throw new Error('Unsupported wallet proof header')
   }
+  const profile = header.alg === 'ES384'
+    ? {curve: 'P-384', coordinateLength: 64, signatureLength: 96, digest: 'sha384'}
+    : {curve: 'P-256', coordinateLength: 43, signatureLength: 64, digest: 'sha256'}
   const key = header.jwk as JsonWebKey | undefined
-  if (!key || key.d !== undefined || key.kty !== 'EC' || key.crv !== 'P-256'
+  if (!key || key.d !== undefined || key.kty !== 'EC' || key.crv !== profile.curve
     || typeof key.x !== 'string' || typeof key.y !== 'string'
-    || !/^[\w-]{43}$/.test(key.x) || !/^[\w-]{43}$/.test(key.y)) {
-    throw new Error('Wallet proof requires a public P-256 JWK')
+    || key.x.length !== profile.coordinateLength || key.y.length !== profile.coordinateLength
+    || !/^[A-Za-z0-9_-]+$/u.test(key.x) || !/^[A-Za-z0-9_-]+$/u.test(key.y)) {
+    throw new Error(`Wallet proof requires a public ${profile.curve} JWK`)
   }
   const holderKey = {kty: key.kty, crv: key.crv, x: key.x, y: key.y}
   const signature = Buffer.from(signaturePart, 'base64url')
-  if (signature.length !== 64 || !verify('sha256', Buffer.from(`${headerPart}.${payloadPart}`), {
+  if (signature.length !== profile.signatureLength || !verify(profile.digest, Buffer.from(`${headerPart}.${payloadPart}`), {
     key: createPublicKey({key: holderKey, format: 'jwk'}), dsaEncoding: 'ieee-p1363',
   }, signature)) throw new Error('Invalid wallet proof signature')
   const payload = decodeProofPart(payloadPart)
