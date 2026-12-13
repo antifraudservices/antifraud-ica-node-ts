@@ -1,4 +1,4 @@
-// Flow contract: the deployed Test Network ICA verifies only scoped requests from its designated Gateway, resolves evidence through its provider, and returns success only after saving it.
+// Flow contract: Test Network ICA verifies scoped requests, stores provider evidence and resolves an exact verified organization separately for each sector and jurisdiction.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -44,6 +44,9 @@ async function listening(t, transport, settings = env) {
   return {
     verify: (body, headers = auth) => fetch(`${base}/organization-verifications`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    }),
+    resolveDomain: (body, bearer) => fetch(`${base}/organization-domains/resolve`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` }, body: JSON.stringify(body),
     }),
     health: () => fetch(`${base}/healthz`),
   }
@@ -321,4 +324,62 @@ test('resolves current organization domain evidence for an authorized index with
   registryUnavailable = true
   assert.equal((await lookup(query)).status, 503)
   assert.deepEqual(calls, ['verified-organization-by-domain', 'registry'])
+})
+
+test('reads completed verification per sector without granting a host or tenant', async t => {
+  const jurisdiction = 'CA-BC'
+  const network = 'test-network'
+  const domain = 'clinic.example.test'
+  const domainToken = 'example-domain-lookup-token'
+  const sectorRecords = new Map([
+    ['health-care', { identifier: { scheme: 'BN', value: '123456789' }, did: 'did:web:health.clinic.example.test' }],
+    ['animal-care', { identifier: { scheme: 'BN', value: '987654321' }, did: 'did:web:vet.clinic.example.test' }],
+  ])
+  const recordedEvidence = new Map()
+  const verifiedUntil = new Date(Date.now() + 60_000).toISOString()
+  const api = await listening(t, async (url, init) => {
+    const operation = new URL(url).pathname.split('/').at(-1)
+    const input = JSON.parse(init.body)
+    const record = sectorRecords.get(input.sector)
+    const scope = { jurisdiction, sector: input.sector, network }
+    assert.ok(record)
+    assert.deepEqual({ jurisdiction: input.jurisdiction, sector: input.sector, network: input.network }, scope)
+    if (operation === 'verified-organization-by-domain') {
+      assert.equal(input.domain, domain)
+      if (!recordedEvidence.has(input.sector)) return new Response(null, { status: 404 })
+      return Response.json({ ...scope, domain, identifier: record.identifier, organizationDid: record.did,
+        active: true, domainControlVerified: true, verifiedAt: new Date(Date.now() - 1000).toISOString(), verifiedUntil })
+    }
+    assert.deepEqual(input.identifier, record.identifier)
+    const observation = { identifier: record.identifier, active: true,
+      sourceUrl: 'https://registry.example.test/entry', checkedAt: new Date().toISOString() }
+    if (operation === 'registry') return Response.json(observation)
+    if (operation === 'directory') return Response.json({ ...scope, ...observation })
+    if (operation === 'proof') {
+      assert.equal(input.method, 'official-contact')
+      if (input.proofReference !== `urn:example:confirmed-official-contact:${input.sector}`) return new Response(null, { status: 404 })
+      return Response.json({ identifier: record.identifier, proofReference: input.proofReference, reference: `urn:example:verified:${input.sector}` })
+    }
+    assert.equal(operation, 'evidence')
+    assert.ok(input.checks.includes('regional-marketplace-entry'))
+    recordedEvidence.set(input.sector, input)
+    return new Response(null, { status: 201 })
+  }, {
+    ...env,
+    ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN: domainToken,
+    ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON: JSON.stringify([...sectorRecords.keys()].map(sector => ({ jurisdiction, sector, method: 'official-contact' }))),
+  })
+  const resolve = (sector, region = jurisdiction) => api.resolveDomain({ domain, sector, jurisdiction: region }, domainToken)
+  for (const [sector, record] of sectorRecords) {
+    assert.equal((await resolve(sector)).status, 404)
+    const candidate = { network, jurisdiction, sector, identifier: record.identifier }
+    assert.equal((await api.verify({ ...candidate, proofReference: 'urn:example:pending-contact' })).status, 422)
+    assert.equal((await resolve(sector)).status, 404)
+    const verified = await api.verify({ ...candidate, proofReference: `urn:example:confirmed-official-contact:${sector}` })
+    assert.equal(verified.status, 200)
+    const resolved = await resolve(sector)
+    assert.equal(resolved.status, 200)
+    assert.deepEqual(await resolved.json(), { jurisdiction, network, sector, domain, organizationDid: record.did, verifiedUntil })
+    assert.equal((await resolve(sector, 'CA-ON')).status, 404)
+  }
 })
