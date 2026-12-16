@@ -5,9 +5,9 @@ import { normalizeSpanishOrganizationIdentifier } from './portable/spanish-organ
 
 
 type Environment = Readonly<Record<string, string | undefined>>
-type ProviderProfile = Readonly<{
-  jurisdiction: string
-  sector: string
+type Scope = Readonly<{ jurisdiction: string; sector: string }>
+type RegistryProfile = Pick<OrganizationAdmissionProfile, 'network' | 'jurisdiction' | 'sector' | 'normalizeIdentifier' | 'lookup'>
+type ProviderProfile = Scope & Readonly<{
   method: OrganizationAdmissionProfile['method']
   acceptedTemplateVersion?: string
   signaturePolicyId?: string
@@ -19,11 +19,26 @@ const unavailable = () => new OrganizationAdmissionError('organization_admission
 const invalidResponse = () => new OrganizationAdmissionError('organization_admission_provider_invalid_response', 502)
 const maximumAdmissionPdfBytes = 1024 * 1024
 
+function isScope(value: unknown): value is Scope {
+  if (!value || typeof value !== 'object') return false
+  const { jurisdiction, sector } = value as Partial<Scope>
+  return typeof jurisdiction === 'string' && /^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/.test(jurisdiction)
+    && typeof sector === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(sector)
+}
+
+function readDomainScopes(value: string | undefined): Scope[] {
+  const parsed: unknown = JSON.parse(value || '[]')
+  if (!Array.isArray(parsed) || !parsed.length || !parsed.every(row => isScope(row) && Object.keys(row).length === 2)
+    || new Set(parsed.map(row => `${row.jurisdiction}/${row.sector}`)).size !== parsed.length) {
+    throw new Error('Invalid ICA Test Network domain lookup scopes')
+  }
+  return parsed
+}
+
 function readProfiles(value: string | undefined): ProviderProfile[] {
   const parsed: unknown = JSON.parse(value || '[]')
-  if (!Array.isArray(parsed) || !parsed.length || !parsed.every(row =>
-    row && typeof row.jurisdiction === 'string' && /^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/.test(row.jurisdiction)
-    && typeof row.sector === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.sector)
+  if (!Array.isArray(parsed) || !parsed.length || !parsed.every((row: ProviderProfile) =>
+    isScope(row)
     && methods.includes(row.method)
     && (row.method !== 'pdf-certificate' || (typeof row.signaturePolicyId === 'string' && row.signaturePolicyId.trim()))
     && (row.acceptedTemplateVersion === undefined
@@ -70,6 +85,8 @@ async function readAdmissionPdf(response: Response) {
 }
 
 export function createIcaTestNetworkAdmissionServer(environment: Environment, transport: typeof fetch = fetch) {
+  const mode = environment.ANTIFRAUD_ICA_TEST_NETWORK_MODE ?? 'admission'
+  if (mode !== 'admission' && mode !== 'domain-lookup') throw new Error('Invalid ICA Test Network mode')
   const hostDid = environment.ANTIFRAUD_ICA_ADMISSION_HOST_DID?.trim()
   const gatewayToken = environment.ANTIFRAUD_ICA_ADMISSION_GATEWAY_TOKEN?.trim()
   const providerToken = environment.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN?.trim()
@@ -81,17 +98,15 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
   const documentUrl = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_URL?.trim()
   const documentToken = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_TOKEN?.trim()
   const documentEndpoint = URL.parse(documentUrl || '')
-  if (environment.ANTIFRAUD_DEPLOYMENT_STAGE !== 'test-network' || !hostDid || !/^did:web:[^\s]+$/.test(hostDid)
-    || !gatewayToken || /\s/.test(gatewayToken) || !providerToken || /\s/.test(providerToken)
+  if (environment.ANTIFRAUD_DEPLOYMENT_STAGE !== 'test-network' || !providerToken || /\s/.test(providerToken)
     || provider?.protocol !== 'https:' || provider.username || provider.password || provider.search || provider.hash) {
-    throw new Error('Invalid ICA Test Network admission configuration')
+    throw new Error('Invalid ICA Test Network provider configuration')
   }
   if ((documentUrl || documentToken) && (!documentToken || /\s/.test(documentToken) || documentEndpoint?.protocol !== 'https:'
     || documentEndpoint.username || documentEndpoint.password || documentEndpoint.search || documentEndpoint.hash)) {
     throw new Error('Invalid ICA admission document source configuration')
   }
   provider.pathname = `${provider.pathname.replace(/\/+$/, '')}/`
-  const gatewayDigest = digest(gatewayToken)
   const providerBase = provider.href
 
   async function call(operation: string, payload: unknown): Promise<Record<string, unknown> | undefined> {
@@ -136,12 +151,12 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
     return createHash('sha256').update(pdf).digest('hex') === expectedHash ? pdf : undefined
   }
 
-  const profiles: OrganizationAdmissionProfile[] = readProfiles(environment.ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON).map(profile => {
-    const scope = { network: 'test-network' as const, jurisdiction: profile.jurisdiction, sector: profile.sector }
+  function registryProfile({ jurisdiction, sector }: Scope): RegistryProfile {
+    const scope = { network: 'test-network' as const, jurisdiction, sector }
     return {
-      ...profile, ...scope,
+      ...scope,
       normalizeIdentifier: identifier => {
-        if (scope.jurisdiction.split('-')[0] === 'ES') return normalizeSpanishOrganizationIdentifier(identifier)
+        if (jurisdiction.split('-')[0] === 'ES') return normalizeSpanishOrganizationIdentifier(identifier)
         const scheme = identifier.scheme.trim().toUpperCase()
         const value = identifier.value.trim()
         return scheme && value ? { scheme, value } : undefined
@@ -150,6 +165,32 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
         try { return readObservation(await call('registry', { ...scope, identifier })) }
         catch (error) { if (error instanceof OrganizationAdmissionError && error.status === 503) return 'unavailable'; throw error }
       },
+    }
+  }
+
+  if (mode === 'domain-lookup') {
+    if (!domainLookupToken || hostDid || gatewayToken || documentUrl || documentToken
+      || environment.ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON) {
+      throw new Error('Invalid ICA Test Network domain lookup configuration')
+    }
+    const profiles = readDomainScopes(environment.ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON).map(registryProfile)
+    return createIcaHttpServer({
+      organizationDomainLookup: organizationDomainLookup(domainLookupToken, profiles),
+      async resolveActor() { return undefined },
+    })
+  }
+
+  if (!hostDid || !/^did:web:[^\s]+$/.test(hostDid) || !gatewayToken || /\s/.test(gatewayToken)
+    || environment.ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON) {
+    throw new Error('Invalid ICA Test Network admission configuration')
+  }
+  const gatewayDigest = digest(gatewayToken)
+  const profiles: OrganizationAdmissionProfile[] = readProfiles(environment.ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON).map(profile => {
+    const registry = registryProfile(profile)
+    const { network, jurisdiction, sector } = registry
+    const scope = { network, jurisdiction, sector }
+    return {
+      ...profile, ...registry,
       async lookupCached(identifier) {
         try { return readObservation(await call('registry-cache', { ...scope, identifier })) }
         catch (error) { if (error instanceof OrganizationAdmissionError && error.status === 503) return undefined; throw error }
@@ -189,7 +230,7 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
     }
   })
 
-  function organizationDomainLookup(token: string): OrganizationDomainLookup {
+  function organizationDomainLookup(token: string, profiles: readonly RegistryProfile[]): OrganizationDomainLookup {
     const lookupDigest = digest(token)
     return {
       authorize(request) {
@@ -229,7 +270,7 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
   }
 
   return createIcaHttpServer({
-    ...(domainLookupToken ? { organizationDomainLookup: organizationDomainLookup(domainLookupToken) } : {}),
+    ...(domainLookupToken ? { organizationDomainLookup: organizationDomainLookup(domainLookupToken, profiles) } : {}),
     organizationAdmissionVerifier: new OrganizationAdmissionVerifier({
       profiles,
       authorize: async command => command.admissionBinding?.hostDid === hostDid,

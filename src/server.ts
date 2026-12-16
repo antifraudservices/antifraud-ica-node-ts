@@ -2,9 +2,13 @@ import {createIcaBetaDemoServer, createIcaLocalTestServer} from './beta-demo-ser
 import {createIcaTestNetworkAdmissionServer} from './test-network-admission-runtime.js'
 
 const port = Number.parseInt(process.env.PORT ?? '8080', 10)
-const localTest = process.env.ANTIFRAUD_DEPLOYMENT_STAGE === 'test'
+const stage = process.env.ANTIFRAUD_DEPLOYMENT_STAGE
+if (process.env.ANTIFRAUD_ICA_TEST_NETWORK_MODE !== undefined && stage !== 'test-network') {
+  throw new Error('ICA Test Network mode requires the test-network deployment.')
+}
+const localTest = stage === 'test'
 const server = localTest ? createIcaLocalTestServer(process.env)
-  : process.env.ANTIFRAUD_DEPLOYMENT_STAGE === 'test-network'
+  : stage === 'test-network'
     ? createIcaTestNetworkAdmissionServer(process.env)
     : createIcaBetaDemoServer(process.env)
 server.listen(port, localTest ? '127.0.0.1' : '0.0.0.0', () => process.stdout.write(`Antifraud ICA listening on ${port}\n`))

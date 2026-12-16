@@ -146,6 +146,30 @@ registry using an approved organization with a completed proof. The synthetic
 test provider does not send verification messages or verify an actual legal
 representative.
 
+#### Standalone Test Network lookup
+
+Deploy this mode behind a dedicated Test Network origin. It exposes the
+protected domain lookup and health check. Requests to the host admission
+route receive HTTP 401.
+
+| Setting | Value |
+| --- | --- |
+| `ANTIFRAUD_DEPLOYMENT_STAGE` | `test-network` |
+| `ANTIFRAUD_ICA_TEST_NETWORK_MODE` | `domain-lookup` |
+| `ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON` | Explicit jurisdiction and sector pairs, for example `[{"jurisdiction":"CA-BC","sector":"health-care"},{"jurisdiction":"CA-BC","sector":"animal-care"}]`. |
+| `ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN` | Dedicated server credential for the approved portal and index clients. |
+| `ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL` | HTTPS base URL for the authoritative evidence provider. |
+| `ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN` | Separate server credential for calls to that provider. |
+
+The standalone service takes scope and provider settings independently
+of host admission. The entry point requires the Test Network deployment
+stage when an explicit Test Network mode is set. It performs the same `verified-organization-by-domain` and live
+`registry` checks used when lookup runs alongside admission. Configure the
+authorized CH Professional BFF and the provider gateway to call
+`POST /organization-domains/resolve` on that origin. Host admission uses
+its own deployment and credentials. Omitting
+`ANTIFRAUD_ICA_TEST_NETWORK_MODE` selects the existing admission runtime.
+
 ### Organization admission and registry fallback
 
 The admission verifier selects a profile by network, jurisdiction and sector.

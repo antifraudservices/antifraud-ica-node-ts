@@ -1,4 +1,4 @@
-// Flow contract: Test Network ICA verifies scoped requests, stores provider evidence and resolves an exact verified organization separately for each sector and jurisdiction.
+// Flow contract: Test Network ICA verifies scoped requests, stores provider evidence and resolves an exact verified organization separately for each sector and jurisdiction, and can serve domain lookup without exposing host admission.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -246,6 +246,70 @@ test('verifies an official-contact profile without requesting a certificate or P
   assert.deepEqual(result.checks, ['legal-identifier-match', 'official-registry-active'])
   assert.equal(result.proof.certificate, undefined)
   assert.deepEqual(calls, ['registry', 'proof', 'directory', 'evidence'])
+})
+
+const domainOnly = {
+  ANTIFRAUD_DEPLOYMENT_STAGE: 'test-network',
+  ANTIFRAUD_ICA_TEST_NETWORK_MODE: 'domain-lookup',
+  ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL: env.ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL,
+  ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN: env.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN,
+  ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN: 'example-domain-only-token',
+  ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON: JSON.stringify([{ jurisdiction: 'CA-BC', sector: 'animal-care' }]),
+}
+
+test('starts a lookup-only Test Network ICA and checks the current registry without host admission credentials', async t => {
+  const query = { jurisdiction: 'CA-BC', sector: 'animal-care', domain: 'clinic.example.test' }
+  const scope = { network: 'test-network', jurisdiction: query.jurisdiction, sector: query.sector }
+  const identifier = { scheme: 'BN', value: '987654321' }
+  const verifiedUntil = new Date(Date.now() + 60_000).toISOString()
+  const calls = []
+  let registryActive = true
+  const api = await listening(t, async (url, init) => {
+    const operation = new URL(url).pathname.split('/').at(-1)
+    calls.push(operation)
+    assert.equal(init.headers.authorization, 'Bearer ' + domainOnly.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN)
+    if (operation === 'verified-organization-by-domain') {
+      assert.deepEqual(JSON.parse(init.body), { ...scope, domain: query.domain })
+      return Response.json({
+        ...scope, domain: query.domain, identifier, active: true, domainControlVerified: true,
+        organizationDid: 'did:web:clinic.example.test', verifiedAt: new Date().toISOString(), verifiedUntil,
+      })
+    }
+    assert.equal(operation, 'registry')
+    assert.deepEqual(JSON.parse(init.body), { ...scope, identifier })
+    return Response.json({ identifier, active: registryActive, sourceUrl: 'https://registry.example/organization', checkedAt: new Date().toISOString() })
+  }, domainOnly)
+  const token = domainOnly.ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN
+  assert.equal((await api.health()).status, 200)
+  assert.equal((await api.verify(request, { ...auth, authorization: 'Bearer ' + token })).status, 401)
+  assert.equal((await api.resolveDomain(query, env.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN)).status, 401)
+  assert.equal((await api.resolveDomain({ ...query, sector: 'health-care' }, token)).status, 404)
+  assert.equal((await api.resolveDomain({ ...query, jurisdiction: 'CA-AB' }, token)).status, 404)
+  assert.deepEqual(calls, [])
+  const resolved = await api.resolveDomain(query, token)
+  assert.equal(resolved.status, 200)
+  assert.equal(resolved.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await resolved.json(), { ...query, network: 'test-network', organizationDid: 'did:web:clinic.example.test', verifiedUntil })
+  assert.deepEqual(calls.splice(0), ['verified-organization-by-domain', 'registry'])
+  registryActive = false
+  assert.equal((await api.resolveDomain(query, token)).status, 404)
+  assert.deepEqual(calls, ['verified-organization-by-domain', 'registry'])
+})
+
+test('rejects missing lookup authorization, invalid scopes and mixed admission settings in lookup-only mode', () => {
+  for (const override of [
+    { ANTIFRAUD_DEPLOYMENT_STAGE: 'network' },
+    { ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN: '' },
+    { ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN: domainOnly.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN },
+    { ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON: '[]' },
+    { ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON: '[{"jurisdiction":"CA-BC","sector":"animal-care","method":"official-contact"}]' },
+    { ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON: '[{"jurisdiction":"CA-BC","sector":"animal-care"},{"jurisdiction":"CA-BC","sector":"animal-care"}]' },
+    { ANTIFRAUD_ICA_ADMISSION_GATEWAY_TOKEN: env.ANTIFRAUD_ICA_ADMISSION_GATEWAY_TOKEN },
+    { ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON: env.ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON },
+  ]) {
+    assert.throws(() => createIcaTestNetworkAdmissionServer({ ...domainOnly, ...override }))
+  }
+  assert.throws(() => createIcaTestNetworkAdmissionServer({ ...env, ANTIFRAUD_ICA_TEST_NETWORK_MODE: 'other' }))
 })
 
 test('resolves current organization domain evidence for an authorized index without an admission application', async t => {
