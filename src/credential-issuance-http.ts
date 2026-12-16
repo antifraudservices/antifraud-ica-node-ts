@@ -64,11 +64,23 @@ export interface WalletIssuanceOptions {
   resolveGrant(accessToken: string): Promise<WalletIssuanceGrant | undefined>
 }
 
+type OrganizationDomainQuery = Readonly<{ domain: string; jurisdiction: string; sector: string }>
+
+export interface OrganizationDomainLookup {
+  authorize(request: IncomingMessage): Promise<boolean> | boolean
+  resolve(query: OrganizationDomainQuery): Promise<(OrganizationDomainQuery & Readonly<{
+    network: IcaNetworkKind
+    organizationDid: string
+    verifiedUntil: string
+  }>) | undefined>
+}
+
 export interface IcaHttpServerOptions {
   manager?: AuthoritativeIssuanceManager
   store?: CredentialIssuanceStore
   resolveActor(request: IncomingMessage): Promise<ResolvedIssuanceActor | undefined>
   organizationAdmissionVerifier?: OrganizationAdmissionVerifier
+  organizationDomainLookup?: OrganizationDomainLookup
   walletIssuance?: WalletIssuanceOptions
 }
 
@@ -98,6 +110,19 @@ async function readJson(request: IncomingMessage, maxBytes = Infinity): Promise<
     throw new TypeError('Request body must be a JSON object')
   }
   return parsed as JsonObject
+}
+
+function parseOrganizationDomainQuery(body: JsonObject): OrganizationDomainQuery {
+  const domain = typeof body.domain === 'string' ? body.domain.trim().toLowerCase() : ''
+  const jurisdiction = typeof body.jurisdiction === 'string' ? body.jurisdiction : ''
+  const sector = typeof body.sector === 'string' ? body.sector : ''
+  if (Object.keys(body).some(key => key !== 'domain' && key !== 'jurisdiction' && key !== 'sector')
+    || domain.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u.test(domain)
+    || !/^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/u.test(jurisdiction)
+    || sector.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(sector)) {
+    throw new TypeError('Invalid organization domain query')
+  }
+  return { domain, jurisdiction, sector }
 }
 
 function parseOrganizationAdmissionRequest(body: JsonObject, actor: ResolvedIssuanceActor): OrganizationAdmissionCommand {
@@ -289,6 +314,19 @@ async function handleRequest(
   }
 
 
+  if (request.method === 'POST' && pathname === '/organization-domains/resolve' && options.organizationDomainLookup) {
+    response.setHeader('Cache-Control', 'no-store')
+    if (!await options.organizationDomainLookup.authorize(request)) return sendJson(response, 401, {error: 'unauthorized'})
+    const query = parseOrganizationDomainQuery(await readJson(request, 4096))
+    try {
+      const result = await options.organizationDomainLookup.resolve(query)
+      return result ? sendJson(response, 200, result) : sendJson(response, 404, {error: 'not-found'})
+    } catch (error) {
+      const status = error instanceof OrganizationAdmissionError ? error.status : 500
+      return sendJson(response, status, {error: 'organization-domain-lookup-failed'})
+    }
+  }
+
   if (request.method === 'POST' && pathname === '/organization-verifications') {
     const actor = await options.resolveActor(request)
     if (!actor?.actorReference) {
@@ -389,6 +427,7 @@ export const icaOpenApiDocument = Object.freeze({
     '/healthz': {get: {operationId: 'getHealth'}},
     '/credential-issuances': {post: {operationId: 'createCredentialIssuance'}},
     '/credential-issuances/{issuanceId}': {get: {operationId: 'getCredentialIssuance'}},
+    '/organization-domains/resolve': {post: {operationId: 'resolveVerifiedOrganizationDomain'}},
     '/organization-verifications': {post: {operationId: 'verifyOrganizationAdmission'}},
   },
 })

@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createIcaHttpServer } from './credential-issuance-http.js'
+import { createIcaHttpServer, type OrganizationDomainLookup } from './credential-issuance-http.js'
 import { OrganizationAdmissionError, OrganizationAdmissionVerifier, type OrganizationAdmissionCommand, type OrganizationAdmissionProfile } from './organization-admission-verifier.js'
 import { normalizeSpanishOrganizationIdentifier } from './portable/spanish-organization-identifier.js'
 
@@ -73,6 +73,10 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
   const hostDid = environment.ANTIFRAUD_ICA_ADMISSION_HOST_DID?.trim()
   const gatewayToken = environment.ANTIFRAUD_ICA_ADMISSION_GATEWAY_TOKEN?.trim()
   const providerToken = environment.ANTIFRAUD_ICA_ADMISSION_PROVIDER_TOKEN?.trim()
+  const domainLookupToken = environment.ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN?.trim()
+  if (domainLookupToken && (/\s/u.test(domainLookupToken) || domainLookupToken === gatewayToken || domainLookupToken === providerToken)) {
+    throw new Error('Invalid ICA organization domain lookup credential')
+  }
   const provider = URL.parse(environment.ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL || '')
   const documentUrl = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_URL?.trim()
   const documentToken = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_TOKEN?.trim()
@@ -185,7 +189,47 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
     }
   })
 
+  function organizationDomainLookup(token: string): OrganizationDomainLookup {
+    const lookupDigest = digest(token)
+    return {
+      authorize(request) {
+        const bearer = /^Bearer ([^\s]+)$/iu.exec(request.headers.authorization || '')?.[1]
+        return Boolean(bearer && timingSafeEqual(digest(bearer), lookupDigest))
+      },
+      async resolve(query) {
+        const profile = profiles.find(candidate => candidate.jurisdiction === query.jurisdiction && candidate.sector === query.sector)
+        if (!profile) return undefined
+        const scope = { network: profile.network, jurisdiction: profile.jurisdiction, sector: profile.sector }
+        const record = await call('verified-organization-by-domain', { ...scope, domain: query.domain })
+        if (!record || record.active !== true || record.domainControlVerified !== true
+          || record.domain !== query.domain || record.network !== scope.network
+          || record.jurisdiction !== scope.jurisdiction || record.sector !== scope.sector
+          || typeof record.organizationDid !== 'string' || !/^did:web:[a-z0-9.:%_-]{1,240}$/iu.test(record.organizationDid)
+          || typeof record.verifiedAt !== 'string' || typeof record.verifiedUntil !== 'string') return undefined
+        const now = Date.now()
+        const start = Date.parse(record.verifiedAt)
+        const end = Date.parse(record.verifiedUntil)
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > now || now >= end) return undefined
+        const verified = readIdentifier(record.identifier)
+        const identifier = verified && profile.normalizeIdentifier(verified)
+        if (!identifier) return undefined
+        const observation = await profile.lookup(identifier)
+        if (observation === 'unavailable') throw unavailable()
+        if (observation?.active !== true) return undefined
+        const observed = profile.normalizeIdentifier(observation.identifier)
+        const source = URL.parse(observation.sourceUrl)
+        const checkedAt = Date.parse(observation.checkedAt)
+        const checkedNow = Date.now()
+        if (observed?.scheme !== identifier.scheme || observed.value !== identifier.value
+          || source?.protocol !== 'https:' || source.username || source.password
+          || !Number.isFinite(checkedAt) || checkedAt > checkedNow || checkedNow >= end) return undefined
+        return { ...query, network: scope.network, organizationDid: record.organizationDid, verifiedUntil: new Date(end).toISOString() }
+      },
+    }
+  }
+
   return createIcaHttpServer({
+    ...(domainLookupToken ? { organizationDomainLookup: organizationDomainLookup(domainLookupToken) } : {}),
     organizationAdmissionVerifier: new OrganizationAdmissionVerifier({
       profiles,
       authorize: async command => command.admissionBinding?.hostDid === hostDid,

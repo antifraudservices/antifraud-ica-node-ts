@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an optional, authenticated Test Network lookup of a current ICA-verified organization domain. Read active legal registration from the authoritative source before returning scoped organization evidence.
+
 - Advertise and verify ES384/P-384 holder proofs alongside ES256 and accept ES384 credentials from a trusted delegated tenant signer.
 
 - Keep the admission runtime scoped to organization credentials. Professional
