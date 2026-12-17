@@ -10,7 +10,7 @@ import {
 
 import {preAuthorizedCodeGrantType, type createPreAuthorizedWalletOffers} from './preauthorized-wallet-offers.js'
 import {AuthoritativeIssuanceManager, CredentialIssuanceDeniedError, OpenId4VciProofError, walletSigningAlgorithms, type IssuanceCommand, type OpenId4VciOfferBinding} from './authoritative-issuance-manager.js'
-import {OrganizationAdmissionError, type OrganizationAdmissionBinding, type OrganizationAdmissionCommand, type OrganizationAdmissionVerifier} from './organization-admission-verifier.js'
+import {OrganizationAdmissionError, type OrganizationAdmissionBinding, type OrganizationAdmissionCommand, type OrganizationAdmissionVerifier, type OrganizationLegalIdentifier} from './organization-admission-verifier.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {ICA_NETWORK_KINDS, type IcaNetworkKind} from './portable/network-kind.js'
 
@@ -64,7 +64,12 @@ export interface WalletIssuanceOptions {
   resolveGrant(accessToken: string): Promise<WalletIssuanceGrant | undefined>
 }
 
-type OrganizationDomainQuery = Readonly<{ domain: string; jurisdiction: string; sector: string }>
+type OrganizationDomainQuery = Readonly<{
+  domain: string
+  jurisdiction: string
+  sector: string
+  identifier?: Readonly<OrganizationLegalIdentifier>
+}>
 
 export interface OrganizationDomainLookup {
   authorize(request: IncomingMessage): Promise<boolean> | boolean
@@ -116,13 +121,23 @@ function parseOrganizationDomainQuery(body: JsonObject): OrganizationDomainQuery
   const domain = typeof body.domain === 'string' ? body.domain.trim().toLowerCase() : ''
   const jurisdiction = typeof body.jurisdiction === 'string' ? body.jurisdiction : ''
   const sector = typeof body.sector === 'string' ? body.sector : ''
-  if (Object.keys(body).some(key => key !== 'domain' && key !== 'jurisdiction' && key !== 'sector')
+  if (Object.keys(body).some(key => key !== 'domain' && key !== 'jurisdiction' && key !== 'sector' && key !== 'identifier')
     || domain.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u.test(domain)
     || !/^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/u.test(jurisdiction)
     || sector.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(sector)) {
     throw new TypeError('Invalid organization domain query')
   }
-  return { domain, jurisdiction, sector }
+  if (body.identifier === undefined) return { domain, jurisdiction, sector }
+  if (!body.identifier || typeof body.identifier !== 'object' || Array.isArray(body.identifier)) {
+    throw new TypeError('Invalid organization domain query identifier')
+  }
+  const identifier = body.identifier as JsonObject
+  if (Object.keys(identifier).some(key => key !== 'scheme' && key !== 'value')
+    || typeof identifier.scheme !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{0,47}$/u.test(identifier.scheme)
+    || typeof identifier.value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9./:_-]{0,127}$/u.test(identifier.value)) {
+    throw new TypeError('Invalid organization domain query identifier')
+  }
+  return { domain, jurisdiction, sector, identifier: { scheme: identifier.scheme, value: identifier.value } }
 }
 
 function parseOrganizationAdmissionRequest(body: JsonObject, actor: ResolvedIssuanceActor): OrganizationAdmissionCommand {
@@ -427,7 +442,10 @@ export const icaOpenApiDocument = Object.freeze({
     '/healthz': {get: {operationId: 'getHealth'}},
     '/credential-issuances': {post: {operationId: 'createCredentialIssuance'}},
     '/credential-issuances/{issuanceId}': {get: {operationId: 'getCredentialIssuance'}},
-    '/organization-domains/resolve': {post: {operationId: 'resolveVerifiedOrganizationDomain'}},
+    '/organization-domains/resolve': {post: {
+      operationId: 'resolveVerifiedOrganizationDomain',
+      description: 'Resolve a current verified organization in the exact domain, jurisdiction and sector. An optional legal identifier constrains the result to that same verified legal entity.',
+    }},
     '/organization-verifications': {post: {operationId: 'verifyOrganizationAdmission'}},
   },
 })

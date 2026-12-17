@@ -291,6 +291,17 @@ test('starts a lookup-only Test Network ICA and checks the current registry with
   assert.equal(resolved.headers.get('cache-control'), 'no-store')
   assert.deepEqual(await resolved.json(), { ...query, network: 'test-network', organizationDid: 'did:web:clinic.example.test', verifiedUntil })
   assert.deepEqual(calls.splice(0), ['verified-organization-by-domain', 'registry'])
+  const constrained = await api.resolveDomain({ ...query, identifier }, token)
+  assert.equal(constrained.status, 200)
+  assert.deepEqual(await constrained.json(), {
+    ...query, identifier, network: 'test-network', organizationDid: 'did:web:clinic.example.test', verifiedUntil,
+  })
+  assert.deepEqual(calls.splice(0), ['verified-organization-by-domain', 'registry'])
+
+  assert.equal((await api.resolveDomain({ ...query, identifier: { ...identifier, value: '123456789' } }, token)).status, 404)
+  assert.deepEqual(calls.splice(0), ['verified-organization-by-domain'])
+  assert.equal((await api.resolveDomain({ ...query, identifier: { ...identifier, issuer: 'untrusted' } }, token)).status, 400)
+  assert.deepEqual(calls, [])
   registryActive = false
   assert.equal((await api.resolveDomain(query, token)).status, 404)
   assert.deepEqual(calls, ['verified-organization-by-domain', 'registry'])

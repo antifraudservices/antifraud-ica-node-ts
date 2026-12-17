@@ -254,6 +254,10 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
         const verified = readIdentifier(record.identifier)
         const identifier = verified && profile.normalizeIdentifier(verified)
         if (!identifier) return undefined
+        if (query.identifier) {
+          const expected = profile.normalizeIdentifier(query.identifier)
+          if (expected?.scheme !== identifier.scheme || expected.value !== identifier.value) return undefined
+        }
         const observation = await profile.lookup(identifier)
         if (observation === 'unavailable') throw unavailable()
         if (observation?.active !== true) return undefined
