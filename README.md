@@ -127,9 +127,12 @@ used by a gateway. No legacy verification endpoint is added by this runtime.
 An optional Test Network service accepts `POST /organization-domains/resolve`
 from a separately authenticated index client. It checks domain control and
 the live legal registry for the exact jurisdiction and sector, then returns
-the organization DID and verification expiry. The request accepts only
-`domain`, `jurisdiction` and `sector`. The resolved organization needs no
-hosted admission application. This response is organization evidence.
+the organization DID and verification expiry. Requests include `domain`,
+`jurisdiction` and `sector`, with an optional `identifier` containing
+`scheme` and `value`. When present, the identifier must resolve to the
+same legal entity as the domain's verified record and live registry entry.
+The result echoes the supplied identifier after that check. The resolved
+organization can be verified independently of hosted admission.
 
 The operator supplies a dedicated `ANTIFRAUD_ICA_DOMAIN_LOOKUP_GATEWAY_TOKEN`
 and an authoritative provider that supports the

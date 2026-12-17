@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow an authenticated domain lookup to require confirmation of an exact legal organization identifier from the scoped verified record and live registry.
+
 - Run Test Network organization domain lookup as an independent read-only service with explicit jurisdiction and sector coverage. Keep current legal registry checks and a dedicated lookup credential.
 
 - Add an optional, authenticated Test Network lookup of a current ICA-verified organization domain. Read active legal registration from the authoritative source before returning scoped organization evidence.
