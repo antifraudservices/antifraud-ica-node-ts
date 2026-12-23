@@ -1,9 +1,11 @@
-// Flow contract: Test Network ICA verifies scoped requests, stores provider evidence and resolves an exact verified organization separately for each sector and jurisdiction, and can serve domain lookup without exposing host admission.
+// Flow contract: Local Network and Test Network ICA verifies scoped requests, stores provider evidence and resolves an exact verified organization separately for each sector and jurisdiction, and can serve domain lookup without exposing host admission.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import test from 'node:test'
-import { createIcaTestNetworkAdmissionServer } from '../dist/index.js'
+import * as ica from '../dist/index.js'
+
+const { createIcaTestNetworkAdmissionServer } = ica
 
 const env = {
   ANTIFRAUD_DEPLOYMENT_STAGE: 'test-network',
@@ -35,8 +37,8 @@ function certificateValidation(input, overrides = {}) {
   }
 }
 
-async function listening(t, transport, settings = env) {
-  const server = createIcaTestNetworkAdmissionServer(settings, transport)
+async function listening(t, transport, settings = env, createServer = createIcaTestNetworkAdmissionServer) {
+  const server = createServer(settings, transport)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
@@ -60,6 +62,57 @@ test('starts only with a complete Test Network profile and an HTTPS provider', (
     ...env,
     ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON: JSON.stringify([{ jurisdiction: 'ES-MD', sector: 'health-tech', method: 'pdf-certificate' }]),
   }))
+})
+
+test('Local Network verifies and persists only evidence scoped to its own network', async t => {
+  const settings = { ...env, ANTIFRAUD_DEPLOYMENT_STAGE: 'local-network', ANTIFRAUD_NETWORK_KIND: 'local-network' }
+  assert.equal(typeof ica.createIcaLocalNetworkAdmissionServer, 'function')
+  assert.throws(() => createIcaTestNetworkAdmissionServer(settings), /provider configuration/)
+  assert.throws(() => ica.createIcaLocalNetworkAdmissionServer(env), /provider configuration/)
+  assert.throws(() => ica.createIcaLocalNetworkAdmissionServer({ ...settings, ANTIFRAUD_NETWORK_KIND: 'test-network' }), /provider configuration/)
+  assert.throws(() => ica.createIcaLocalNetworkAdmissionServer({
+    ...settings, ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL: 'http://provider.example/',
+  }), /provider configuration/)
+
+  const calls = []
+  const api = await listening(t, async (url, init) => {
+    assert.equal(init.headers.authorization, 'Bearer example-provider-bearer')
+    const operation = new URL(url).pathname.split('/').at(-1)
+    const body = JSON.parse(init.body)
+    calls.push({ operation, body })
+    assert.equal(body.network, 'local-network')
+    switch (operation) {
+      case 'registry':
+        return Response.json({ identifier: request.identifier, active: true, sourceUrl: 'https://registry.example/org', checkedAt: '2026-01-01T00:00:00Z' })
+      case 'proof':
+        return Response.json({
+          identifier: request.identifier, proofReference: body.proofReference, reference: 'urn:example:local-evidence',
+          certificateValidation: certificateValidation(body),
+          verifiedTemplate: { version: 'revision-2', requiredFieldsVerified: true, documentSha256: body.proofReference.slice('urn:sha256:'.length) },
+        })
+      case 'evidence':
+        return new Response(null, { status: 201 })
+      default:
+        return new Response(null, { status: 404 })
+    }
+  }, settings, ica.createIcaLocalNetworkAdmissionServer)
+
+  const localRequest = { ...request, network: 'local-network' }
+  assert.equal((await api.verify(localRequest, {})).status, 401)
+  assert.equal((await api.verify(request)).status, 422)
+  assert.equal((await api.verify({ ...localRequest, network: 'network' })).status, 422)
+  assert.deepEqual(calls, [])
+
+  const response = await api.verify(localRequest)
+  assert.equal(response.status, 200)
+  const evidence = await response.json()
+  assert.equal(evidence.network, 'local-network')
+  assert.equal(evidence.actorReference, auth['x-admission-actor'])
+  assert.equal(evidence.proof.submittedReference, localRequest.proofReference)
+  assert.equal(evidence.admissionBinding.hostDid, settings.ANTIFRAUD_ICA_ADMISSION_HOST_DID)
+  assert.equal(evidence.admissionBinding.applicationId, auth['x-admission-application-id'])
+  assert.deepEqual(calls.map(call => call.operation), ['registry', 'proof', 'directory', 'evidence'])
+  assert.deepEqual(calls.at(-1).body, evidence)
 })
 
 test('provides the exact private PDF to the verifier and does not persist a document with a different digest', async t => {

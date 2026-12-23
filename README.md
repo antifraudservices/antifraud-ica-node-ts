@@ -217,6 +217,17 @@ the actor and application ID in `X-Admission-Actor` and
 `X-Admission-Application-Id`. The default Demo runtime does not use this
 configuration.
 
+For strict Local Network admission, set both `ANTIFRAUD_DEPLOYMENT_STAGE`
+and `ANTIFRAUD_NETWORK_KIND` to `local-network`. The executable listens
+on loopback. Configure a Local Network host DID, Gateway token and HTTPS
+verification provider through the same admission settings. The verifier
+authenticates the Gateway, checks the application and actor binding,
+requires Local Network evidence, and persists it through the configured
+provider before returning it. Use credentials and provider records dedicated
+to this environment. Test Network requests are rejected before a provider
+lookup. Gateway approval and any subsequent ledger writes are separate
+operations.
+
 Set `ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON` to the enabled jurisdiction and
 sector pairs. Each entry includes `jurisdiction`, `sector` and `method`.
 PDF certificate profiles require a `signaturePolicyId` and can pin an
