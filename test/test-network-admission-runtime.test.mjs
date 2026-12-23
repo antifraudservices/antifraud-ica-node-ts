@@ -74,6 +74,10 @@ test('Local Network verifies and persists only evidence scoped to its own networ
     ...settings, ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL: 'http://provider.example/',
   }), /provider configuration/)
 
+  const thumbprint = value => `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${createHash('sha256').update(value).digest('base64url')}`
+  const verifiedKey = thumbprint('reviewed controller')
+  const otherKey = thumbprint('unrelated controller')
+  const localAuth = { ...auth, 'x-admission-controller-key': verifiedKey }
   const calls = []
   const api = await listening(t, async (url, init) => {
     assert.equal(init.headers.authorization, 'Bearer example-provider-bearer')
@@ -87,7 +91,8 @@ test('Local Network verifies and persists only evidence scoped to its own networ
       case 'proof':
         return Response.json({
           identifier: request.identifier, proofReference: body.proofReference, reference: 'urn:example:local-evidence',
-          certificateValidation: certificateValidation(body),
+          controllerKeyThumbprint: verifiedKey,
+          certificateValidation: certificateValidation(body, { controllerKeyThumbprint: verifiedKey }),
           verifiedTemplate: { version: 'revision-2', requiredFieldsVerified: true, documentSha256: body.proofReference.slice('urn:sha256:'.length) },
         })
       case 'evidence':
@@ -99,16 +104,23 @@ test('Local Network verifies and persists only evidence scoped to its own networ
 
   const localRequest = { ...request, network: 'local-network' }
   assert.equal((await api.verify(localRequest, {})).status, 401)
-  assert.equal((await api.verify(request)).status, 422)
-  assert.equal((await api.verify({ ...localRequest, network: 'network' })).status, 422)
+  assert.equal((await api.verify(localRequest, auth)).status, 401)
+  assert.equal((await api.verify(request, localAuth)).status, 422)
+  assert.equal((await api.verify({ ...localRequest, network: 'network' }, localAuth)).status, 422)
   assert.deepEqual(calls, [])
 
-  const response = await api.verify(localRequest)
+  const mismatched = await api.verify(localRequest, { ...localAuth, 'x-admission-controller-key': otherKey })
+  assert.equal(mismatched.status, 422)
+  assert.deepEqual(calls.map(call => call.operation), ['registry', 'proof'])
+  calls.length = 0
+
+  const response = await api.verify(localRequest, localAuth)
   assert.equal(response.status, 200)
   const evidence = await response.json()
   assert.equal(evidence.network, 'local-network')
   assert.equal(evidence.actorReference, auth['x-admission-actor'])
   assert.equal(evidence.proof.submittedReference, localRequest.proofReference)
+  assert.equal(evidence.admissionBinding.controllerKeyThumbprint, verifiedKey)
   assert.equal(evidence.admissionBinding.hostDid, settings.ANTIFRAUD_ICA_ADMISSION_HOST_DID)
   assert.equal(evidence.admissionBinding.applicationId, auth['x-admission-application-id'])
   assert.deepEqual(calls.map(call => call.operation), ['registry', 'proof', 'directory', 'evidence'])

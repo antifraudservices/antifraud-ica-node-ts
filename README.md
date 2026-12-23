@@ -225,8 +225,13 @@ authenticates the Gateway, checks the application and actor binding,
 requires Local Network evidence, and persists it through the configured
 provider before returning it. Use credentials and provider records dedicated
 to this environment. Test Network requests are rejected before a provider
-lookup. Gateway approval and any subsequent ledger writes are separate
-operations.
+lookup. The Gateway supplies the SHA-256 JWK thumbprint URN of the signing
+key it verified in `X-Admission-Controller-Key`. The trusted provider
+correlates that value with the key bound to the original proof and returns
+the verified `controllerKeyThumbprint`. For PDF verification the certificate
+report also includes the verified thumbprint. ICA persists evidence only when
+these bindings match. Gateway approval and any subsequent ledger writes
+are separate operations.
 
 Set `ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON` to the enabled jurisdiction and
 sector pairs. Each entry includes `jurisdiction`, `sector` and `method`.

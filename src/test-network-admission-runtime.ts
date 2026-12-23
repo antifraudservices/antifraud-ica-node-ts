@@ -231,6 +231,7 @@ function createIcaAdmissionServer(
         return {
           identifier, reference: result.reference,
           ...(result.certificateValidation ? { certificateValidation: result.certificateValidation } : {}),
+          ...(typeof result.controllerKeyThumbprint === 'string' ? { controllerKeyThumbprint: result.controllerKeyThumbprint } : {}),
           ...(verifiedTemplate ? { verifiedTemplate } : {}),
         }
       },
@@ -299,9 +300,15 @@ function createIcaAdmissionServer(
       const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization || '')?.[1]
       const applicationId = request.headers['x-admission-application-id']
       const actorReference = request.headers['x-admission-actor']
+      const controllerKey = request.headers['x-admission-controller-key']
       if (!bearer || !timingSafeEqual(digest(bearer), gatewayDigest)
         || typeof applicationId !== 'string' || !/^[a-zA-Z0-9._:-]{1,200}$/.test(applicationId)
         || typeof actorReference !== 'string' || !/^(?:did|urn):[^\s]{1,500}$/.test(actorReference)) return undefined
+      if (network === 'local-network') {
+        if (typeof controllerKey !== 'string'
+          || !/^urn:ietf:params:oauth:jwk-thumbprint:sha-256:[A-Za-z0-9_-]{43}$/.test(controllerKey)) return undefined
+        return { actorReference, admissionBinding: { hostDid, applicationId, controllerKeyThumbprint: controllerKey } }
+      }
       return { actorReference, admissionBinding: { hostDid, applicationId } }
     },
   })
