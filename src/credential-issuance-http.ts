@@ -13,6 +13,7 @@ import {AuthoritativeIssuanceManager, CredentialIssuanceDeniedError, OpenId4VciP
 import {OrganizationAdmissionError, type OrganizationAdmissionBinding, type OrganizationAdmissionCommand, type OrganizationAdmissionVerifier, type OrganizationLegalIdentifier} from './organization-admission-verifier.js'
 import {parseOpenIdIssuerUrl} from './openid-issuer-url.js'
 import {ICA_NETWORK_KINDS, type IcaNetworkKind} from './portable/network-kind.js'
+import {parsePublicationServiceQuery, type PublicationServiceQuery, type readVerifiedPublicationService} from './publication-service-admission.js'
 
 export interface CredentialIssuanceStore {
   put(receipt: CredentialIssuanceReceipt): Promise<void>
@@ -80,12 +81,18 @@ export interface OrganizationDomainLookup {
   }>) | undefined>
 }
 
+export interface PublicationServiceLookup {
+  authorize(request: IncomingMessage): Promise<boolean> | boolean
+  resolve(query: PublicationServiceQuery): Promise<ReturnType<typeof readVerifiedPublicationService>>
+}
+
 export interface IcaHttpServerOptions {
   manager?: AuthoritativeIssuanceManager
   store?: CredentialIssuanceStore
   resolveActor(request: IncomingMessage): Promise<ResolvedIssuanceActor | undefined>
   organizationAdmissionVerifier?: OrganizationAdmissionVerifier
   organizationDomainLookup?: OrganizationDomainLookup
+  publicationServiceLookup?: PublicationServiceLookup
   walletIssuance?: WalletIssuanceOptions
 }
 
@@ -342,6 +349,19 @@ async function handleRequest(
     }
   }
 
+  if (request.method === 'POST' && pathname === '/publication-services/resolve' && options.publicationServiceLookup) {
+    response.setHeader('Cache-Control', 'no-store')
+    if (!await options.publicationServiceLookup.authorize(request)) return sendJson(response, 401, {error:'unauthorized'})
+    const query = parsePublicationServiceQuery(await readJson(request, 4096))
+    try {
+      const result = await options.publicationServiceLookup.resolve(query)
+      return result ? sendJson(response, 200, result) : sendJson(response, 404, {error:'not-found'})
+    } catch (error) {
+      const status = error instanceof OrganizationAdmissionError ? error.status : 500
+      return sendJson(response, status, {error:'publication-service-lookup-failed'})
+    }
+  }
+
   if (request.method === 'POST' && pathname === '/organization-verifications') {
     const actor = await options.resolveActor(request)
     if (!actor?.actorReference) {
@@ -445,6 +465,12 @@ export const icaOpenApiDocument = Object.freeze({
     '/organization-domains/resolve': {post: {
       operationId: 'resolveVerifiedOrganizationDomain',
       description: 'Resolve a current verified organization in the exact domain, jurisdiction and sector. An optional legal identifier constrains the result to that same verified legal entity.',
+    }},
+    '/publication-services/resolve': {post: {
+      operationId: 'resolveApprovedPublicationService',
+      description: 'Resolve a currently approved publication service by network, jurisdiction, sector, DID and capability using a dedicated service lookup credential.',
+      responses: {'200':{description:'Verified service binding'},'400':{description:'Invalid service selector'},
+        '401':{description:'Missing service lookup authority'},'404':{description:'No current verified binding'}},
     }},
     '/organization-verifications': {post: {operationId: 'verifyOrganizationAdmission'}},
   },

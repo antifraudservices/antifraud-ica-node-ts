@@ -24,11 +24,11 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
-    "antifraud-sdk-node-ts": "0.2.6",
+    "antifraud-sdk-node-ts": "0.7.0",
     "typescript": "^5.9.3"
   },
   "dependencies": {
     "@google-cloud/firestore": "8.7.1",
-    "antifraud-data-utils-ts": "0.1.4"
+    "antifraud-data-utils-ts": "0.9.0"
   }
 }
