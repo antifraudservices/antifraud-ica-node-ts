@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return the approved public verification keys for a publication source resolution. Reject ambiguous key identifiers before supplying the receiver with an event verification key.
+
 - Resolve verified publication hosts and event receivers in Local Network and Test Network. Check the current legal operator and bind service approval to the exact HTTPS origin, DID signing keys, optional JWKS and DCAT capability.
 
 - Support scoped Local Network organization admission. Require the verified PDF evidence and provider result to match the controller signing key supplied by the authenticated Gateway. Reject missing, mismatched or cross-network evidence.

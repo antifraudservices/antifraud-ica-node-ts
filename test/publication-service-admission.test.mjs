@@ -1,6 +1,7 @@
-// Flow contract: an authorized host resolves a current publication service by DID and network scope; ICA checks the legal operator and exact origin, endpoint, DID keys, JWKS and DCAT capability before disclosure.
+// Flow contract: an authorized host resolves a current publication service by DID and network scope; ICA checks the legal operator and exact origin, endpoint, DID keys, JWKS and DCAT capability before disclosure. A verified source provides the uniquely bound public key used to authenticate lifecycle events.
 import assert from 'node:assert/strict'
-import {generateKeyPairSync} from 'node:crypto'
+import {generateKeyPairSync, sign} from 'node:crypto'
+import {verifyPinnedDetachedJws} from 'antifraud-data-utils-ts/clearing-house'
 import {once} from 'node:events'
 import test from 'node:test'
 import {computeRfc7638JwkThumbprint} from 'antifraud-data-utils-ts/jwk-thumbprints'
@@ -15,7 +16,8 @@ const capability = 'urn:antifraud:service:publication-event-receiver:v1'
 const serviceId = receiverDid + '#events'
 const methodId = receiverDid + '#signing'
 const identifier = {scheme:'BN', value:'synthetic-receiver'}
-const key = {...generateKeyPairSync('ec', {namedCurve:'P-256'}).publicKey.export({format:'jwk'}), kid:'signing', alg:'ES256', use:'sig'}
+const keyPair = generateKeyPairSync('ec', {namedCurve:'P-256'})
+const key = {...keyPair.publicKey.export({format:'jwk'}), kid:'signing', alg:'ES256', use:'sig'}
 const approvedKey = {id:methodId, thumbprint:computeRfc7638JwkThumbprint(key)}
 const lookupSecret = 'synthetic-service-lookup-token'
 const providerSecret = 'synthetic-admission-provider-token'
@@ -104,7 +106,18 @@ test('ICA resolves an active exact receiver in both verified network profiles', 
 test('ICA distinguishes a publication host from a receiver and rechecks the legal operator', async t => {
   const {query, resolve, revokeOperator} = await start(t, 'test-network', undefined, 'urn:antifraud:service:publication-source:v1')
   assert.equal((await resolve({...query, capability})).status, 404)
-  assert.equal((await resolve()).status, 200)
+  const response = await resolve()
+  assert.equal(response.status, 200)
+  const trustedSource = await response.json()
+  assert.deepEqual(trustedSource.signingKeys, [{...approvedKey, publicJwk:key}])
+  const eventBytes = Buffer.from(JSON.stringify({jsonapi:{version:'1.1'},data:[{type:'publication-event',id:'example'}]}))
+  const protectedHeader = Buffer.from(JSON.stringify({alg:'ES256',kid:key.kid,b64:false,crit:['b64']})).toString('base64url')
+  const detachedProof = protectedHeader + '..' + sign('sha256',
+    Buffer.concat([Buffer.from(protectedHeader + '.'), eventBytes]),
+    {key:keyPair.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')
+  await verifyPinnedDetachedJws(eventBytes, detachedProof, trustedSource.signingKeys[0].publicJwk)
+  await assert.rejects(() => verifyPinnedDetachedJws(Buffer.concat([eventBytes, Buffer.from(' ')]), detachedProof,
+    trustedSource.signingKeys[0].publicJwk))
   revokeOperator()
   assert.equal((await resolve()).status, 404)
 })
@@ -136,4 +149,20 @@ test('ICA withholds altered or revoked service credentials and inconsistent publ
     assert.deepEqual(await response.json(), {error:'not-found'})
     assert.equal(calls.length, 1)
   }
+})
+
+
+test('ICA rejects an ambiguous protected key identifier even when both approved DID methods have public keys', async t => {
+  const {resolve, calls} = await start(t, 'test-network', ({approval, observation}) => {
+    delete approval.jwksUrl
+    delete observation.jwksUrl
+    delete observation.jwks
+    const otherMethodId = receiverDid + '#another-signing-method'
+    const otherKey = {...key, ...generateKeyPairSync('ec', {namedCurve:'P-256'}).publicKey.export({format:'jwk'})}
+    approval.signingKeys.push({id:otherMethodId, thumbprint:computeRfc7638JwkThumbprint(otherKey)})
+    observation.didDocument.verificationMethod.push({id:otherMethodId, controller:receiverDid, publicKeyJwk:otherKey})
+    observation.didDocument.assertionMethod.push(otherMethodId)
+  }, 'urn:antifraud:service:publication-source:v1')
+  assert.equal((await resolve()).status, 404)
+  assert.equal(calls.length, 1)
 })

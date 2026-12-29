@@ -469,7 +469,8 @@ export const icaOpenApiDocument = Object.freeze({
     '/publication-services/resolve': {post: {
       operationId: 'resolveApprovedPublicationService',
       description: 'Resolve a currently approved publication service by network, jurisdiction, sector, DID and capability using a dedicated service lookup credential.',
-      responses: {'200':{description:'Verified service binding'},'400':{description:'Invalid service selector'},
+      responses: {'200':{description:'Verified service binding with approved public verification keys for a publication source'},
+        '400':{description:'Invalid service selector'},
         '401':{description:'Missing service lookup authority'},'404':{description:'No current verified binding'}},
     }},
     '/organization-verifications': {post: {operationId: 'verifyOrganizationAdmission'}},
