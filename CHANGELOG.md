@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh the supported Firestore transitive lockfile to remove the production dependency advisories reported by npm audit.
+
 - Pin the ICA builder and runtime images to Node.js 26.15.1 LTS and document the dedicated Test Network service configuration.
 
 - Return the approved public verification keys for a publication source resolution. Reject ambiguous key identifiers before supplying the receiver with an event verification key.
