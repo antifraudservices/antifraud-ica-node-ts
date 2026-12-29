@@ -189,6 +189,11 @@ origin, legal operator, exact endpoint and signing key thumbprints. Its
 observation includes the current DID document, DCAT catalogue and applicable
 JWKS. The lookup checks their origin, linked service endpoint, key identifiers
 and advertised capability and reads the operator's current registry record.
+A source lookup also returns the approved public verification keys as
+`signingKeys[].publicJwk`. The recipient selects the protected event's
+`kid` from this current source approval. The lookup rejects ambiguous key
+identifiers and only returns verified public JWK fields. Receiver approval
+continues to return the verification method identifiers and thumbprints.
 Unavailable approval, expired evidence or a mismatched scope ends discovery.
 The HTTPS provider supplies the current approved record. Publication service
 enrollment, signature verification on an event and subscriber delivery

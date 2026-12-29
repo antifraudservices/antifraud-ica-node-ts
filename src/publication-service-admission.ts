@@ -53,7 +53,9 @@ function publicKey(input: unknown): RecordValue | undefined {
 
 function signingKey(input: unknown): RecordValue | undefined {
   const value = publicKey(input)
-  if (!value || (value.use !== undefined && value.use !== 'sig')
+  if (!value || Object.entries(value).some(([field, member]) => field !== 'key_ops'
+      && (typeof member !== 'string' || !member.length || member.length > 8192))
+    || (value.use !== undefined && value.use !== 'sig')
     || (value.key_ops !== undefined && (!Array.isArray(value.key_ops)
       || value.key_ops.length !== 1 || value.key_ops[0] !== 'verify'))) return undefined
   const {kty, crv, alg} = value
@@ -119,12 +121,14 @@ export function readVerifiedPublicationService(
     || service['dcat:endpointURL'] !== endpoint.href) return undefined
 
   const signingKeys = readSigningKeys(approval.signingKeys, document, object(observation.jwks), Boolean(jwksUrl), serviceDid)
+  const keys = query.capability === publicationSource ? signingKeys
+    : signingKeys?.map(({id, thumbprint}) => ({id, thumbprint}))
   const identifier = object(approval.identifier)
-  if (!signingKeys || typeof identifier?.scheme !== 'string' || !identifier.scheme.trim()
+  if (!keys || typeof identifier?.scheme !== 'string' || !identifier.scheme.trim()
     || typeof identifier.value !== 'string' || !identifier.value.trim()) return undefined
   return {
     ...query, origin:origin.origin, endpoint:endpoint.href, catalogUrl:catalogUrl.href, didDocumentUrl,
-    ...(jwksUrl ? {jwksUrl:jwksUrl.href} : {}), signingKeys, credentialReference:approval.credentialReference,
+    ...(jwksUrl ? {jwksUrl:jwksUrl.href} : {}), signingKeys:keys, credentialReference:approval.credentialReference,
     identifier:{scheme:identifier.scheme, value:identifier.value} satisfies OrganizationLegalIdentifier,
     verifiedUntil:new Date(stamp(approval.verifiedUntil)).toISOString(),
   }
@@ -137,6 +141,7 @@ function readSigningKeys(approved: unknown, document: RecordValue, jwks: RecordV
   const methods = document.verificationMethod.map(object)
   const advertisedKeys = Array.isArray(jwks?.keys) ? jwks.keys.map(object) : []
   const ids = new Set<string>()
+  const kids = new Set<string>()
   const result = []
   for (const raw of approved) {
     const key = object(raw)
@@ -148,18 +153,22 @@ function readSigningKeys(approved: unknown, document: RecordValue, jwks: RecordV
     const method = matches[0]
     const jwk = signingKey(method?.publicKeyJwk)
     if (matches.length !== 1 || method?.controller !== serviceDid || !jwk) return undefined
+    const kid = jwk.kid ?? id.slice(serviceDid.length + 1)
+    if (typeof kid !== 'string' || !/^[^\s\p{Cc}\p{Bidi_Control}]{1,256}$/u.test(kid) || kids.has(kid)) return undefined
+    let algorithm = jwk.alg
     try {
       if (computeRfc7638JwkThumbprint(jwk) !== thumbprint) return undefined
       if (requireJwks) {
-        const kid = jwk.kid ?? id.slice(serviceDid.length + 1)
         const matching = advertisedKeys.filter(value => value?.kid === kid)
         const published = signingKey(matching[0])
-        if (matching.length !== 1 || !published || (published.alg && jwk.alg && published.alg !== jwk.alg)
+        if (matching.length !== 1 || !published || (published.alg && algorithm && published.alg !== algorithm)
           || computeRfc7638JwkThumbprint(published) !== thumbprint) return undefined
+        algorithm ??= published.alg
       }
     } catch { return undefined }
     ids.add(id)
-    result.push({id,thumbprint})
+    kids.add(kid)
+    result.push({id, thumbprint, publicJwk:{...jwk, kid, ...(algorithm === undefined ? {} : {alg:algorithm})}})
   }
   return result
 }
