@@ -9,7 +9,9 @@ and status.
 
 ## Status
 
-Public implementation foundation. No service image has been built or deployed and no production readiness is claimed yet.
+This repository provides the service source and container definition. The
+builder and runtime containers use Node.js 26.15.1 LTS. Deployment evidence
+is tied to the exact running image, configured stage and evidence provider.
 
 ## Authority boundary
 
@@ -243,6 +245,11 @@ Gateway secret with `ANTIFRAUD_ICA_ADMISSION_HOST_DID` and
 the actor and application ID in `X-Admission-Actor` and
 `X-Admission-Application-Id`. The default Demo runtime does not use this
 configuration.
+
+Give Test Network its own service and origin, with its own server
+credentials and authorized evidence provider. The publication approval
+lookup must resolve the exact registered Gateway and receiving BFF under
+the configured jurisdiction and sector.
 
 For strict Local Network admission, set both `ANTIFRAUD_DEPLOYMENT_STAGE`
 and `ANTIFRAUD_NETWORK_KIND` to `local-network`. The executable listens
