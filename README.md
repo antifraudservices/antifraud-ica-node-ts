@@ -173,6 +173,28 @@ authorized CH Professional BFF and the provider gateway to call
 its own deployment and credentials. Omitting
 `ANTIFRAUD_ICA_TEST_NETWORK_MODE` selects the existing admission runtime.
 
+#### Publication service approval lookup
+
+`POST /publication-services/resolve` accepts `network`, `jurisdiction`,
+`sector`, `serviceDid` and `capability`. Use
+`urn:antifraud:service:publication-source:v1` for the publishing host or
+`urn:antifraud:service:publication-event-receiver:v1` for the receiving
+BFF. Set `ANTIFRAUD_ICA_SERVICE_ADMISSION_LOOKUP_TOKEN` to a dedicated server
+credential. The lookup uses the existing scope profiles for the selected
+Local Network or Test Network runtime.
+
+The authoritative provider's `verified-publication-service` operation returns
+the recorded, current ICA approval with its credential reference, verified
+origin, legal operator, exact endpoint and signing key thumbprints. Its
+observation includes the current DID document, DCAT catalogue and applicable
+JWKS. The lookup checks their origin, linked service endpoint, key identifiers
+and advertised capability and reads the operator's current registry record.
+Unavailable approval, expired evidence or a mismatched scope ends discovery.
+The HTTPS provider supplies the current approved record. Publication service
+enrollment, signature verification on an event and subscriber delivery
+retain their own authorization boundaries.
+[DID Web](https://w3c-ccg.github.io/did-method-web/) · [DCAT 3](https://www.w3.org/TR/vocab-dcat-3/)
+
 ### Organization admission and registry fallback
 
 The admission verifier selects a profile by network, jurisdiction and sector.

@@ -147,6 +147,7 @@ test('documents every public HTTP route in OpenAPI', () => {
     '/nonce',
     '/organization-domains/resolve',
     '/organization-verifications',
+    '/publication-services/resolve',
     '/token',
   ])
 })

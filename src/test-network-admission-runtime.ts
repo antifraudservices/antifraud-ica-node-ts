@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createIcaHttpServer, type OrganizationDomainLookup } from './credential-issuance-http.js'
+import { createIcaHttpServer, type OrganizationDomainLookup, type PublicationServiceLookup } from './credential-issuance-http.js'
 import { OrganizationAdmissionError, OrganizationAdmissionVerifier, type OrganizationAdmissionCommand, type OrganizationAdmissionProfile } from './organization-admission-verifier.js'
 import { normalizeSpanishOrganizationIdentifier } from './portable/spanish-organization-identifier.js'
+import { readVerifiedPublicationService } from './publication-service-admission.js'
 
 
 type Environment = Readonly<Record<string, string | undefined>>
@@ -63,9 +64,9 @@ function readObservation(value: Record<string, unknown> | undefined) {
   return { identifier, active: value.active, sourceUrl: value.sourceUrl, checkedAt: value.checkedAt }
 }
 
-async function readAdmissionPdf(response: Response) {
+async function readProviderBytes(response: Response, mediaType: string, maximumBytes: number) {
   const reader = response.body?.getReader()
-  if (!reader || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/pdf') throw invalidResponse()
+  if (!reader || response.headers.get('content-type')?.split(';')[0]?.trim() !== mediaType) throw invalidResponse()
   const chunks: Uint8Array[] = []
   let length = 0
   try {
@@ -73,7 +74,7 @@ async function readAdmissionPdf(response: Response) {
       const next = await reader.read()
       if (next.done) return Buffer.concat(chunks, length)
       length += next.value.byteLength
-      if (length > maximumAdmissionPdfBytes) {
+      if (length > maximumBytes) {
         await reader.cancel()
         throw invalidResponse()
       }
@@ -112,6 +113,11 @@ function createIcaAdmissionServer(
   const provider = URL.parse(environment.ANTIFRAUD_ICA_ADMISSION_PROVIDER_URL || '')
   const documentUrl = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_URL?.trim()
   const documentToken = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_TOKEN?.trim()
+  const publicationLookupToken = environment.ANTIFRAUD_ICA_SERVICE_ADMISSION_LOOKUP_TOKEN?.trim()
+  if (publicationLookupToken && (/\s/u.test(publicationLookupToken)
+    || [gatewayToken, providerToken, domainLookupToken, documentToken].includes(publicationLookupToken))) {
+    throw new Error('Invalid ICA publication service lookup credential')
+  }
   const documentEndpoint = URL.parse(documentUrl || '')
   if (environment.ANTIFRAUD_DEPLOYMENT_STAGE !== network || !providerToken || /\s/.test(providerToken)
     || provider?.protocol !== 'https:' || provider.username || provider.password || provider.search || provider.hash) {
@@ -139,7 +145,12 @@ function createIcaAdmissionServer(
     if (operation === 'evidence' && [200, 201, 204].includes(response.status)) return undefined
     if (response.status === 429 || response.status >= 500) throw unavailable()
     if (response.status !== 200) throw invalidResponse()
-    const data: unknown = await response.json().catch(() => undefined)
+    let data: unknown
+    try {
+      data = operation === 'verified-publication-service'
+        ? JSON.parse((await readProviderBytes(response, 'application/json', 512 * 1024)).toString('utf8'))
+        : await response.json()
+    } catch { throw invalidResponse() }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw invalidResponse()
     return data as Record<string, unknown>
   }
@@ -162,7 +173,7 @@ function createIcaAdmissionServer(
     }
     if (response.status === 404) return undefined
     if (response.status !== 200) throw unavailable()
-    const pdf = await readAdmissionPdf(response)
+    const pdf = await readProviderBytes(response, 'application/pdf', maximumAdmissionPdfBytes)
     return createHash('sha256').update(pdf).digest('hex') === expectedHash ? pdf : undefined
   }
 
@@ -191,6 +202,7 @@ function createIcaAdmissionServer(
     const profiles = readDomainScopes(environment.ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON).map(registryProfile)
     return createIcaHttpServer({
       organizationDomainLookup: organizationDomainLookup(domainLookupToken, profiles),
+      ...(publicationLookupToken ? {publicationServiceLookup:publicationServiceLookup(publicationLookupToken, profiles)} : {}),
       async resolveActor() { return undefined },
     })
   }
@@ -289,8 +301,40 @@ function createIcaAdmissionServer(
     }
   }
 
+  function publicationServiceLookup(token: string, profiles: readonly RegistryProfile[]): PublicationServiceLookup {
+    const lookupDigest = digest(token)
+    return {
+      authorize(request) {
+        const bearer = /^Bearer ([^\s]+)$/iu.exec(request.headers.authorization || '')?.[1]
+        return Boolean(bearer && timingSafeEqual(digest(bearer), lookupDigest))
+      },
+      async resolve(query) {
+        const profile = profiles.find(candidate => candidate.network === query.network
+          && candidate.jurisdiction === query.jurisdiction && candidate.sector === query.sector)
+        if (!profile) return undefined
+        const facts = await call('verified-publication-service', query)
+        const approval = readVerifiedPublicationService(facts, query, Date.now())
+        if (!approval) return undefined
+        const identifier = profile.normalizeIdentifier(approval.identifier)
+        if (!identifier) return undefined
+        const observation = await profile.lookup(identifier)
+        if (observation === 'unavailable') throw unavailable()
+        if (!observation?.active) return undefined
+        const observed = profile.normalizeIdentifier(observation.identifier)
+        const source = URL.parse(observation.sourceUrl)
+        const checkedAt = Date.parse(observation.checkedAt)
+        const now = Date.now()
+        if (observed?.scheme !== identifier.scheme || observed.value !== identifier.value
+          || source?.protocol !== 'https:' || source.username || source.password
+          || !Number.isFinite(checkedAt) || checkedAt > now || now >= Date.parse(approval.verifiedUntil)) return undefined
+        return {...approval, identifier}
+      },
+    }
+  }
+
   return createIcaHttpServer({
     ...(domainLookupToken ? { organizationDomainLookup: organizationDomainLookup(domainLookupToken, profiles) } : {}),
+    ...(publicationLookupToken ? {publicationServiceLookup:publicationServiceLookup(publicationLookupToken, profiles)} : {}),
     organizationAdmissionVerifier: new OrganizationAdmissionVerifier({
       profiles,
       authorize: async command => command.admissionBinding?.hostDid === hostDid,
