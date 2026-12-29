@@ -11,7 +11,11 @@ export interface OrganizationAdmissionScope {
   sector: string
 }
 
-export type OrganizationAdmissionBinding = Readonly<{ hostDid: string; applicationId: string }>
+export type OrganizationAdmissionBinding = Readonly<{
+  hostDid: string
+  applicationId: string
+  controllerKeyThumbprint?: string
+}>
 
 export interface OrganizationAdmissionCommand extends OrganizationAdmissionScope {
   actorReference: string
@@ -37,6 +41,7 @@ interface VerifiedOrganizationProof {
   /** Returned only after validating the signed template and its required fields. */
   verifiedTemplate?: { version: string; requiredFieldsVerified: true; documentSha256: string }
   certificateValidation?: unknown
+  controllerKeyThumbprint?: string
 }
 
 type CertificateEvidence = Readonly<{ reportReference: string; documentSha256: string; policyId: string }>
@@ -45,9 +50,11 @@ function confirmedCertificate(command: OrganizationAdmissionCommand, policyId: s
   const documentSha256 = /^urn:sha256:([a-f0-9]{64})$/.exec(command.proofReference)?.[1]
   if (!documentSha256 || !value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const report = value as Record<string, unknown>
+  const controllerKey = command.admissionBinding?.controllerKeyThumbprint
   if (report.indication !== 'TOTAL_PASSED' || report.documentSha256 !== documentSha256 || report.policyId !== policyId
     || report.completeDocumentCovered !== true || report.organizationAuthorityVerified !== true
     || report.hostDid !== command.admissionBinding?.hostDid || report.applicationId !== command.admissionBinding?.applicationId
+    || (controllerKey !== undefined && report.controllerKeyThumbprint !== controllerKey)
     || report.actorReference !== command.actorReference || report.network !== command.network
     || report.jurisdiction !== command.jurisdiction || report.sector !== command.sector
     || typeof report.reportReference !== 'string' || !report.reportReference.trim() || report.reportReference.length > 512) return undefined
@@ -189,6 +196,10 @@ export class OrganizationAdmissionVerifier {
 
     const proof = await profile.verifyProof(input)
     if (!proof?.reference.trim()) throw new OrganizationAdmissionError('organization_proof_unverified')
+    if (admissionBinding?.controllerKeyThumbprint !== undefined
+      && proof.controllerKeyThumbprint !== admissionBinding.controllerKeyThumbprint) {
+      throw new OrganizationAdmissionError('organization_proof_controller_key_mismatch')
+    }
     const certificate = profile.method === 'pdf-certificate'
       ? confirmedCertificate(input, profile.signaturePolicyId!, proof.certificateValidation)
       : undefined

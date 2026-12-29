@@ -85,7 +85,22 @@ async function readAdmissionPdf(response: Response) {
 }
 
 export function createIcaTestNetworkAdmissionServer(environment: Environment, transport: typeof fetch = fetch) {
-  const mode = environment.ANTIFRAUD_ICA_TEST_NETWORK_MODE ?? 'admission'
+  return createIcaAdmissionServer(environment, transport, 'test-network', environment.ANTIFRAUD_ICA_TEST_NETWORK_MODE ?? 'admission')
+}
+
+export function createIcaLocalNetworkAdmissionServer(environment: Environment, transport: typeof fetch = fetch) {
+  if (environment.ANTIFRAUD_NETWORK_KIND !== 'local-network' || environment.ANTIFRAUD_ICA_TEST_NETWORK_MODE !== undefined) {
+    throw new Error('Invalid ICA Local Network provider configuration')
+  }
+  return createIcaAdmissionServer(environment, transport, 'local-network', 'admission')
+}
+
+function createIcaAdmissionServer(
+  environment: Environment,
+  transport: typeof fetch,
+  network: 'test-network' | 'local-network',
+  mode: string,
+) {
   if (mode !== 'admission' && mode !== 'domain-lookup') throw new Error('Invalid ICA Test Network mode')
   const hostDid = environment.ANTIFRAUD_ICA_ADMISSION_HOST_DID?.trim()
   const gatewayToken = environment.ANTIFRAUD_ICA_ADMISSION_GATEWAY_TOKEN?.trim()
@@ -98,9 +113,9 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
   const documentUrl = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_URL?.trim()
   const documentToken = environment.ANTIFRAUD_ICA_ADMISSION_DOCUMENT_TOKEN?.trim()
   const documentEndpoint = URL.parse(documentUrl || '')
-  if (environment.ANTIFRAUD_DEPLOYMENT_STAGE !== 'test-network' || !providerToken || /\s/.test(providerToken)
+  if (environment.ANTIFRAUD_DEPLOYMENT_STAGE !== network || !providerToken || /\s/.test(providerToken)
     || provider?.protocol !== 'https:' || provider.username || provider.password || provider.search || provider.hash) {
-    throw new Error('Invalid ICA Test Network provider configuration')
+    throw new Error(`Invalid ICA ${network} provider configuration`)
   }
   if ((documentUrl || documentToken) && (!documentToken || /\s/.test(documentToken) || documentEndpoint?.protocol !== 'https:'
     || documentEndpoint.username || documentEndpoint.password || documentEndpoint.search || documentEndpoint.hash)) {
@@ -152,7 +167,7 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
   }
 
   function registryProfile({ jurisdiction, sector }: Scope): RegistryProfile {
-    const scope = { network: 'test-network' as const, jurisdiction, sector }
+    const scope = { network, jurisdiction, sector }
     return {
       ...scope,
       normalizeIdentifier: identifier => {
@@ -182,7 +197,7 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
 
   if (!hostDid || !/^did:web:[^\s]+$/.test(hostDid) || !gatewayToken || /\s/.test(gatewayToken)
     || environment.ANTIFRAUD_ICA_DOMAIN_LOOKUP_SCOPES_JSON) {
-    throw new Error('Invalid ICA Test Network admission configuration')
+    throw new Error(`Invalid ICA ${network} admission configuration`)
   }
   const gatewayDigest = digest(gatewayToken)
   const profiles: OrganizationAdmissionProfile[] = readProfiles(environment.ANTIFRAUD_ICA_ADMISSION_PROFILES_JSON).map(profile => {
@@ -216,6 +231,7 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
         return {
           identifier, reference: result.reference,
           ...(result.certificateValidation ? { certificateValidation: result.certificateValidation } : {}),
+          ...(typeof result.controllerKeyThumbprint === 'string' ? { controllerKeyThumbprint: result.controllerKeyThumbprint } : {}),
           ...(verifiedTemplate ? { verifiedTemplate } : {}),
         }
       },
@@ -284,9 +300,15 @@ export function createIcaTestNetworkAdmissionServer(environment: Environment, tr
       const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization || '')?.[1]
       const applicationId = request.headers['x-admission-application-id']
       const actorReference = request.headers['x-admission-actor']
+      const controllerKey = request.headers['x-admission-controller-key']
       if (!bearer || !timingSafeEqual(digest(bearer), gatewayDigest)
         || typeof applicationId !== 'string' || !/^[a-zA-Z0-9._:-]{1,200}$/.test(applicationId)
         || typeof actorReference !== 'string' || !/^(?:did|urn):[^\s]{1,500}$/.test(actorReference)) return undefined
+      if (network === 'local-network') {
+        if (typeof controllerKey !== 'string'
+          || !/^urn:ietf:params:oauth:jwk-thumbprint:sha-256:[A-Za-z0-9_-]{43}$/.test(controllerKey)) return undefined
+        return { actorReference, admissionBinding: { hostDid, applicationId, controllerKeyThumbprint: controllerKey } }
+      }
       return { actorReference, admissionBinding: { hostDid, applicationId } }
     },
   })

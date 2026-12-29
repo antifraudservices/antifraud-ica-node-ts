@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support scoped Local Network organization admission. Require the verified PDF evidence and provider result to match the controller signing key supplied by the authenticated Gateway. Reject missing, mismatched or cross-network evidence.
+
 - Allow an authenticated domain lookup to require confirmation of an exact legal organization identifier from the scoped verified record and live registry.
 
 - Run Test Network organization domain lookup as an independent read-only service with explicit jurisdiction and sector coverage. Keep current legal registry checks and a dedicated lookup credential.
