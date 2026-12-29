@@ -1,15 +1,16 @@
-// Flow contract: reuse shared test fixtures and canonical types; do not introduce duplicated literals.
+// Flow contract: the service builds and runs on the same Node.js LTS patch as a non-root user. Beta credentials are injected at runtime.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
 
-test('defines a reproducible non-root Cloud Run service image and documented Beta environment', async () => {
+test('defines a reproducible non-root service image and documented Beta environment', async () => {
   const [dockerfile, packageJson, environment] = await Promise.all([
     readFile(new URL('../Dockerfile', import.meta.url), 'utf8'),
     readFile(new URL('../package.json', import.meta.url), 'utf8').then(JSON.parse),
     readFile(new URL('../.env.example', import.meta.url), 'utf8'),
   ])
-  assert.match(dockerfile, /FROM node:24\.15\.0-alpine AS build/u)
+  assert.deepEqual([...dockerfile.matchAll(/^FROM (\S+)/gmu)].map(match => match[1]),
+    ['node:26.15.1-alpine', 'node:26.15.1-alpine'])
   assert.match(dockerfile, /USER node/u)
   assert.match(dockerfile, /CMD \["node", "dist\/server\.js"\]/u)
   assert.equal(packageJson.scripts.start, 'node dist/server.js')
